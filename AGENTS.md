@@ -9,6 +9,13 @@ This repository contains the **executable code for the Pioreactor project**. Its
 
 ---
 
+## Pull requests in this fork
+
+Open every pull request against `my-pioreactor-bot` in `marcomaggiotti/pioreactor_bot`, not against
+`master` and not against the upstream `Pioreactor/pioreactor`. Start new work from `my-pioreactor-bot`.
+
+---
+
 ## Local README and AGENTS files
 
 Read the nearest `AGENTS.md` or `README.md` when working in a subtree.
