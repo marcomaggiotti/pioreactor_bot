@@ -17,13 +17,18 @@ import { RunningProfilesProvider} from './providers/RunningProfilesContext';
 import { getConfig, getRelabelMap } from "./utils/config";
 import { createUnitColorMap } from "./utils/color";
 import { byUnit, sortNatural } from "./utils/naturalSort";
+import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
+import IconButton from "@mui/material/IconButton";
+import Tooltip from "@mui/material/Tooltip";
+import OpenWithIcon from "@mui/icons-material/OpenWith";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import { useTheme } from "@mui/material/styles";
 import { useMQTT } from './providers/MQTTContext';
 import { useExperiment } from './providers/ExperimentContext';
 import ChartControlsRow from "./components/ChartControlsRow";
 import useExperimentChartPreferences from "./hooks/useExperimentChartPreferences";
+import useChartLayout, { LEFT, RIGHT } from "./hooks/useChartLayout";
 import { experimentPathSegment } from "./utils/url";
 
 function evaluateChartLookback(timeWindow, lookbackExpression) {
@@ -43,41 +48,31 @@ function evaluateChartTransformation(transformation) {
 }
 
 
+function ChartDropMarker() {
+  return (
+    <Grid size={12} data-testid="chart-drop-marker">
+      <Box sx={{ height: 4, borderRadius: 1, backgroundColor: "primary.main" }} />
+    </Grid>
+  );
+}
+
+
 function Charts(props) {
-  const scheduleHistory = useMemo(createChartHistoryQueue, []);
+  const { layout, column, scheduleHistory } = props;
   const config = props.config
   const { client, subscribeToTopic, unsubscribeFromTopic } = useMQTT();
   const experiment = props.experimentMetadata.experiment;
   const descriptorsByKey = new Map(
     props.chartPreferences.descriptors.map((descriptor) => [descriptor.chart_key, descriptor]),
   );
-  const charts = props.chartPreferences.selectedChartKeys
+  const charts = layout.columns[column]
     .map((chartKey) => descriptorsByKey.get(chartKey))
     .filter(Boolean);
 
-  if (props.chartPreferences.isLoading) {
-    return <CircularProgress aria-label="Loading charts" size={24} />;
-  }
-
-  if (props.chartPreferences.error) {
-    return (
-      <Alert
-        severity="error"
-        action={<Button onClick={() => props.chartPreferences.refresh()}>Retry</Button>}
-      >
-        {props.chartPreferences.error}
-      </Alert>
-    );
-  }
-
-  if (charts.length === 0) {
-    return (
-      <EmptyState>
-        No charts are selected for this page. Use the settings to add one.
-      </EmptyState>
-    );
-  }
-
+  const { drag } = layout;
+  // The marker's index skips the chart being dragged, which stays in place until it's dropped.
+  const markerIndex = drag?.column === column ? drag.index : null;
+  const restingKeys = charts.map((chart) => chart.chart_key).filter((key) => key !== drag?.chartKey);
 
   return (
     <Fragment>
@@ -85,8 +80,26 @@ function Charts(props) {
         const chart_key = chart.chart_key;
         return (
           <Fragment key={`grid-chart-${chart_key}`}>
-            <Grid size={12}>
-              <Card sx={{ maxHeight: "100%"}}>
+            {markerIndex !== null && restingKeys[markerIndex] === chart_key && <ChartDropMarker />}
+            <Grid size={12} data-chart-key={chart_key}>
+              <Card sx={{ maxHeight: "100%", position: "relative", opacity: drag?.chartKey === chart_key ? 0.5 : 1 }}>
+                <Tooltip title={drag ? "" : "Drag to move, or use the arrow keys"}>
+                  <IconButton
+                    size="small"
+                    aria-label={`Move ${chart.title}`}
+                    sx={{
+                      position: "absolute",
+                      top: 4,
+                      right: 4,
+                      zIndex: 1,
+                      cursor: drag ? "grabbing" : "grab",
+                      touchAction: "none", // let a finger drag the chart instead of scrolling
+                    }}
+                    {...layout.getHandleProps(chart_key)}
+                  >
+                    <OpenWithIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
                 <Chart
                   // Charts keep the colors they resolve when history loads, so new choices remount them.
                   key={`chart-${chart_key}-${experiment}-all-${props.timeWindow}-${props.timeScale}-${props.unitColorsKey}`}
@@ -121,8 +134,38 @@ function Charts(props) {
           </Fragment>
         );
       })}
+      {markerIndex !== null && markerIndex >= restingKeys.length && <ChartDropMarker />}
     </Fragment>
   );}
+
+
+// Stands in for the charts when there are none to show, and is null otherwise.
+function ChartsStatus({ chartPreferences }) {
+  if (chartPreferences.isLoading) {
+    return <CircularProgress aria-label="Loading charts" size={24} />;
+  }
+
+  if (chartPreferences.error) {
+    return (
+      <Alert
+        severity="error"
+        action={<Button onClick={() => chartPreferences.refresh()}>Retry</Button>}
+      >
+        {chartPreferences.error}
+      </Alert>
+    );
+  }
+
+  if (chartPreferences.selectedChartKeys.length === 0) {
+    return (
+      <EmptyState>
+        No charts are selected for this page. Use the settings to add one.
+      </EmptyState>
+    );
+  }
+
+  return null;
+}
 
 
 function Overview(props) {
@@ -151,6 +194,13 @@ function Overview(props) {
     configReady,
     experiment: experimentMetadata.experiment,
   });
+  const chartLayout = useChartLayout({
+    chartKeys: chartPreferences.selectedChartKeys,
+    experiment: experimentMetadata.experiment,
+    isTwoColumn,
+    save: chartPreferences.save,
+  });
+  const scheduleHistory = useMemo(createChartHistoryQueue, []);
   const unitNames = useMemo(() => units.map((unit) => unit.pioreactor_unit), [units])
   // Current units first, so unassigned ones don't shift their colors.
   const colorUnitNames = useMemo(
@@ -233,9 +283,29 @@ function Overview(props) {
     />
   )
 
+  // Charts keep the colors they resolve when history loads, so wait for the seeded map.
+  const areUnitsSettled = unitsSettledFor === experimentMetadata.experiment
+  const areChartsReady = areUnitsSettled && !chartPreferences.isLoading && !chartPreferences.error
+
+  const renderCharts = (column) => (
+    <Charts
+      layout={chartLayout}
+      column={column}
+      scheduleHistory={scheduleHistory}
+      chartPreferences={chartPreferences}
+      unitsColorMap={unitsColorMap}
+      unitColorsKey={unitColorsKey}
+      config={config}
+      timeScale={timeScale}
+      timeWindow={timeWindow}
+      experimentMetadata={experimentMetadata}
+      relabelMap={relabelMap}
+    />
+  )
+
   return (
     <Fragment>
-      <Grid container spacing={2} sx={{ justifyContent: "space-between" }}>
+      <Grid container spacing={2} sx={{ justifyContent: "space-between", userSelect: chartLayout.drag ? "none" : "auto" }}>
         <Grid
           size={{
             xs: 12,
@@ -248,6 +318,7 @@ function Overview(props) {
         {!isTwoColumn && <Grid size={12}>{chartControls}</Grid>}
 
         <Grid
+          ref={chartLayout.leftRef}
           container
           spacing={2}
           sx={{height: "100%",  justifyContent: "flex-start" }}
@@ -255,13 +326,19 @@ function Overview(props) {
             xs: 12,
             lg: 7
           }}>
-          {/* Charts keep the colors they resolve when history loads, so wait for the seeded map. */}
-          {unitsSettledFor === experimentMetadata.experiment
-            ? <Charts chartPreferences={chartPreferences} unitsColorMap={unitsColorMap} unitColorsKey={unitColorsKey} config={config} timeScale={timeScale} timeWindow={timeWindow} experimentMetadata={experimentMetadata} relabelMap={relabelMap}/>
+          {chartLayout.error && (
+            <Grid size={12}>
+              <Alert severity="error">{chartLayout.error}</Alert>
+            </Grid>
+          )}
+          {areUnitsSettled
+            ? <ChartsStatus chartPreferences={chartPreferences} />
             : <CircularProgress aria-label="Loading charts" size={24} />}
+          {areChartsReady && renderCharts(LEFT)}
         </Grid>
 
         <Grid
+          ref={chartLayout.rightRef}
           container
           spacing={1}
           sx={{height: "100%",  justifyContent: "flex-end" }}
@@ -271,6 +348,7 @@ function Overview(props) {
           }}>
 
           {isTwoColumn && <Grid size={12}>{chartControls}</Grid>}
+          {isTwoColumn && areChartsReady && renderCharts(RIGHT)}
 
           {( cardsConfig['dosings'] === "1") &&
             <Grid size={12}>
